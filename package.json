@@ -1,0 +1,37 @@
+{
+  "name": "magpie-autoglm-browser-login",
+  "version": "0.1.0",
+  "description": "magpie 插件：给 autoclaw 的 auth 加一条「用日常浏览器登录」（复用 z.ai/Google 登录态），其余聊天/额度/签到原样包装 autoclaw 插件，不随其更新失效。",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "README.md"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "magpie-plugin",
+    "opencode-auth",
+    "autoclaw",
+    "zhipu",
+    "zai",
+    "glm"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "magpie": {
+    "name": "AutoGLM 浏览器登录",
+    "options": {
+      "listenHost": "127.0.0.1"
+    }
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}
