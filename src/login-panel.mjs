@@ -58,14 +58,14 @@ export async function createLoginPanel({ port = LOGIN_PORT, now = Date.now, call
     res.setHeader("X-Content-Type-Options", "nosniff");
     const path = new URL(req.url, "http://localhost").pathname;
     if (req.method === "GET" && path === "/") {
-      const html = readFileSync(new URL("./page/login.html", import.meta.url), "utf8").replace("__PANEL_CSRF__", csrf);
+      const html = readFileSync(new URL("../page/login.html", import.meta.url), "utf8").replace("__PANEL_CSRF__", csrf);
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(html);
       return;
     }
     if (req.method === "GET" && path === "/login.js") {
       res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Access-Control-Allow-Origin": "*" });
-      res.end(readFileSync(new URL("./page/login.js", import.meta.url)));
+      res.end(readFileSync(new URL("../page/login.js", import.meta.url)));
       return;
     }
     if (req.method === "OPTIONS" && path.startsWith("/api/")) {
