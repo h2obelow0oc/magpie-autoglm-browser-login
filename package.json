@@ -8,7 +8,9 @@
   "files": [
     "index.mjs",
     "src",
-    "README.md"
+    "README.md",
+    "page",
+    "src/login-panel.mjs"
   ],
   "keywords": [
     "opencode",
@@ -28,7 +30,21 @@
   "magpie": {
     "name": "AutoGLM 浏览器登录",
     "options": {
-      "listenHost": "127.0.0.1"
+      "listenHost": "127.0.0.1",
+      "loginPort": 18741
+    },
+    "page": {
+      "title": "AutoClaw 登录",
+      "titles": {
+        "zh": "AutoClaw 登录",
+        "zh-TW": "AutoClaw 登入",
+        "en": "AutoClaw sign-in"
+      },
+      "file": "page/index.html",
+      "service": {
+        "port": 18741,
+        "option": "loginPort"
+      }
     }
   },
   "scripts": {

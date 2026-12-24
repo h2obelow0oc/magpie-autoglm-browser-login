@@ -11,7 +11,8 @@ test("wrap autoclaw: 方法前插一条，其余 hooks 原样转发", { skip: !e
   const hooks = await AutoglmBrowserLoginPlugin({ client: { auth: { set: async () => ({ data: true }) } } }, {});
   assert.equal(hooks.auth.provider, "autoclaw");
   const labels = hooks.auth.methods.map((m) => m.label);
-  assert.equal(labels[0], "用日常浏览器登录（复用 z.ai / Google 登录态）");
+  assert.match(labels[0], /面板/);
+  assert.equal(labels[1], "用日常浏览器登录（复用 z.ai / Google 登录态）");
   assert.ok(labels.length >= 3, `期望 ≥3 条登录方式，实际 ${labels.length}`);
   // autoclaw 自己的 refresh/loader/usage/checkin 必须还在
   for (const k of ["refresh", "loader", "usage", "checkin"]) {
@@ -25,5 +26,6 @@ test("无 autoclaw 时退化为仅登录方式", async () => {
   process.env.MAGPIE_AUTOCLAW_DIR = "/nonexistent/autoclaw";
   const hooks = await AutoglmBrowserLoginPlugin({ client: { auth: { set: async () => ({ data: true }) } } }, {});
   assert.equal(hooks.auth.provider, "autoclaw");
-  assert.equal(hooks.auth.methods.length, 1);
+  assert.equal(hooks.auth.methods.length, 2); // 面板登录 + 日常浏览器登录
+  assert.match(hooks.auth.methods[0].label, /面板/);
 });

@@ -15,6 +15,7 @@
 // 安装（folderSpec，不受保护）。
 
 import { buildAuthHook } from "./src/auth-hook.mjs";
+import { createLoginMethod, LOGIN_PORT } from "./src/login-panel.mjs";
 import { wrapAutoclaw, findAutoclawDir } from "./src/wrap-autoclaw.mjs";
 import { createOAuthSession } from "./src/oauth-session.mjs";
 import { findBrowser, findUserDataDir, launchBrowser, closeBrowser, listCdpTargets } from "./src/browser.mjs";
@@ -28,9 +29,14 @@ export const AutoglmBrowserLoginPlugin = async (input, options = {}) => {
     autoclawDir: options.autoclawDir || process.env.MAGPIE_AUTOCLAW_DIR || findAutoclawDir(),
   };
 
-  // 我们自己的那条登录方式（OAuth：起本地回调端口 + 动态浏览器打开授权页）
+  // 我们自己的那条登录方式（OAuth：起本地回调端口 + 动态浏览器打开授权页）——本机 magpie 用
   const ourAuth = buildAuthHook({ options: () => opt, log: LOG });
   const ourMethod = ourAuth.methods[0];
+
+  // 面板登录（magpie.page.service 代理，云端/Docker 可用）：PR #1066 的方案搬进本插件
+  const panelPort = Number(options.loginPort ?? process.env.MAGPIE_AUTOGLM_LOGIN_PORT ?? LOGIN_PORT);
+  const panel = createLoginMethod({ port: Number.isInteger(panelPort) && panelPort > 0 && panelPort <= 65535 ? panelPort : LOGIN_PORT });
+  if (input?.magpie) await panel.warm();
 
   let base;
   try {
@@ -40,13 +46,13 @@ export const AutoglmBrowserLoginPlugin = async (input, options = {}) => {
   } catch (e) {
     // 找不到/导入不了 autoclaw 时：退化到「只有登录方式」的独立形态（会让聊天不可用，但至少登录能走）
     LOG(`包装 autoclaw 失败（${e?.message ?? e}）——退化为只提供登录方式`);
-    return { auth: ourAuth };
+    return { auth: { ...ourAuth, methods: [panel.method, ourMethod] } };
   }
 
   // 覆盖 auth：沿用 autoclaw 的 auth 对象（refresh/loader/usage/checkin 都是它的），
-  // 只把 methods 换成 [我们的, ...autoclaw 的]。
+  // 只把 methods 换成 [面板登录, 日常浏览器登录, ...autoclaw 的]。
   const autoclawAuth = base.auth ?? {};
-  const methods = [ourMethod, ...(Array.isArray(autoclawAuth.methods) ? autoclawAuth.methods : [])];
+  const methods = [panel.method, ourMethod, ...(Array.isArray(autoclawAuth.methods) ? autoclawAuth.methods : [])];
   return { ...base, auth: { ...autoclawAuth, methods } };
 };
 
@@ -91,5 +97,5 @@ function probe() {
 }
 
 export const _internal = {
-  createOAuthSession, openUrlInDailyBrowser, probe, buildAuthHook, wrapAutoclaw,
+  createOAuthSession, openUrlInDailyBrowser, probe, buildAuthHook, wrapAutoclaw, createLoginMethod,
 };
