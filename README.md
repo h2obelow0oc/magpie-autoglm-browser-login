@@ -37,13 +37,20 @@ magpie 一个 provider 只认一个 auth 对象（`host.js` 的 `auths()` 是覆
    路径 spec 是 `folderSpec`，不受保护。
 3. autoclaw 保持**启用**（不要停用它）——本插件包装的是它的 hooks。
 
-## 云端（容器）magpie 的已知边界
+## 三种登录方式（methods）
 
-插件起 OAuth 回调在 `http://localhost:<白名单端口>/auth/callback-<vendor>`（本地 127.0.0.1）。
-用户浏览器在另一台机器时 `localhost` 指向用户自己的电脑，回调到不了容器——这就是
-「云端 magpie 打开 127.0.0.1 报错」的真因。这个边界本插件不解决（是 OAuth
-redirect_uri 白名单把回调写死 localhost 导致的）。云端要能用，需要用户浏览器能访问到
-容器的该端口（端口转发/隧道到容器），否则云端仍应走 autoclaw 原本的「粘贴 accessToken」方式。
+| # | 方法 | 适用 | 原理 |
+|---|---|---|---|
+| 0 | **AutoClaw 网页登录（面板）** | **云端 / Docker 可用** | 本插件起 127.0.0.1:18741 面板，由 magpie 的 `magpie.page.service` 代理到 `/_magpie/plugin/<id>/_magpie/service/`。浏览器访问的是 magpie 的 Web 地址（不是 127.0.0.1）。面板里：滑块 → 拿授权链接 → 新标签页打开 → 授权后**粘贴回调地址** → 面板换 token → 给一次性完成码 → 粘到 magpie 登录框。方案来自社区 PR #1066（未合并），这里搬进本插件。 |
+| 1 | 用日常浏览器登录 | 本机 magpie（桌面版） | 起 OAuth 回调端口 + 用日常 Chromium profile 打开授权页，登录态复用 |
+| 2-3 | autoclaw 自带（网页登录 / 粘贴 accessToken） | 原样 | 包装转发 |
+
+面板方式的边界：**回调地址仍是 `http://localhost:18432/auth/callback-<vendor>`**，所以本地
+浏览器打开授权页后会跳到打不开的 localhost——**这正是设计**：把地址栏里那条 localhost
+URL 复制下来粘回面板即可完成（面板不监听该端口）。
+
+`magpie.page` 声明在 package.json（`service: { port: 18741, option: loginPort }`），
+`/api/plugin-pages` 里应能看到 `AutoClaw 登录` 页。
 
 ## 安装
 
