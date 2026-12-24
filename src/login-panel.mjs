@@ -1,6 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { homedir } from "node:os";
 import { callEnvelope, fetchUserProfile, newDeviceId, tokenFields, accountDisplayName } from "./autoglm.mjs";
 
 export const LOGIN_PORT = 18741;
@@ -8,6 +10,27 @@ const HOST = "https://autoglm-api.autoglm.ai";
 const REDIRECT_PORT = 18432;
 const TTL = 10 * 60_000;
 const MAX_BODY = 32_768;
+// 面板地址持久化：magpie 回收插件 host 后内存丢了，重开会话就没有面板链接可点。
+const ADDRESS_TTL = 30 * 24 * 3600 * 1000;
+function addressFilePath() {
+  if (process.env.MAGPIE_AUTOGLM_PANEL_ADDR_FILE) return process.env.MAGPIE_AUTOGLM_PANEL_ADDR_FILE;
+  const base = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config");
+  return join(base, "magpie", "autoglm-panel-address.json");
+}
+function loadPanelAddress() {
+  try {
+    const d = JSON.parse(readFileSync(addressFilePath(), "utf8"));
+    if (d && typeof d.href === "string" && typeof d.at === "number") return d;
+  } catch { /* ignore */ }
+  return null;
+}
+function savePanelAddress(addr) {
+  try {
+    const f = addressFilePath();
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify(addr), { mode: 0o600 });
+  } catch { /* ignore */ }
+}
 const secret = () => randomBytes(24).toString("hex");
 const equal = (a, b) => typeof a === "string" && typeof b === "string" &&
   Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -39,7 +62,7 @@ export async function createLoginPanel({ port = LOGIN_PORT, now = Date.now, call
   const tickets = new Map();
   // 面板自己的公网地址只有页面知道：Magpie 的代理把 Host 改写成 127.0.0.1，
   // 服务端无法从请求推断，所以由页面在加载时上报（见 page/login.js）。
-  let panelAddress = null;
+  let panelAddress = loadPanelAddress();
   function prune() {
     for (const [id, value] of sessions) if (now() >= value.expires) sessions.delete(id);
     for (const [id, value] of tickets) if (now() >= value.expires) tickets.delete(id);
@@ -90,6 +113,7 @@ export async function createLoginPanel({ port = LOGIN_PORT, now = Date.now, call
           throw new Error("面板地址无效");
         }
         panelAddress = { href: url.href, at: now() };
+        savePanelAddress(panelAddress);
         reply(res, 200, { ok: true });
         return;
       }
@@ -172,12 +196,12 @@ export async function createLoginPanel({ port = LOGIN_PORT, now = Date.now, call
         // 面板刚被打开过就给出它的真实地址：Docker / VPS 用户在弹窗里直接点开，
         // 不必先关窗口再去侧栏找。地址带插件页令牌，所以只回给这一刻的登录框，
         // 且 10 分钟内没有页面再次上报就作废。
-        const href = panelAddress && now() - panelAddress.at < TTL ? panelAddress.href : "";
+        const href = panelAddress && now() - panelAddress.at < ADDRESS_TTL ? panelAddress.href : "";
         return {
           url: href, method: "code",
           instructions: href
-            ? "已打开 AutoClaw 登录面板（链接在下）。在面板里选 Google 或 z.ai，完成安全验证并复制授权链接到新标签页打开；授权后回到面板粘贴回调地址，再把面板显示的一次性完成码粘贴到下面的输入框。"
-            : "右键点击 AutoClaw 供应商，选择「添加 AutoClaw 账户（打开登录面板）」，或在侧栏「插件 → AutoClaw 登录」打开面板。完成面板中的授权后，粘贴一次性完成码保存账户。Docker／远程部署无需开放额外端口。",
+            ? `在 AutoClaw 登录面板里完成授权：${href} 。选 Google 或 z.ai → 完成安全验证 → 复制授权链接到新标签页打开 → 授权后把地址栏里 localhost 的整条地址粘回面板 → 再把面板显示的一次性完成码粘贴到下面的输入框。`
+            : "侧栏「插件 → AutoClaw 登录」（或右键 AutoClaw 供应商 →「添加 AutoClaw 账户（打开登录面板）」）打开登录面板，完成授权后把一次性完成码粘贴到下面的输入框。",
           async callback(value) {
             prune();
             const ticket = String(value ?? "").trim();
@@ -203,6 +227,9 @@ export async function createLoginPanel({ port = LOGIN_PORT, now = Date.now, call
 export function createLoginMethod({ port = LOGIN_PORT, factory = createLoginPanel } = {}) {
   let panel = null;
   let starting = null;
+  let retryTimer = null;
+  let closed = false;
+  const log = (m) => { try { console.error(`[autoglm-browser-login] ${m}`); } catch { /* ignore */ } };
   const failure = (error) => {
     const why = error instanceof Error ? error.message : String(error ?? "unknown error");
     return {
@@ -215,15 +242,32 @@ export function createLoginMethod({ port = LOGIN_PORT, factory = createLoginPane
     if (!starting) {
       starting = Promise.resolve()
         .then(() => factory({ port }))
-        .then((created) => { panel = created; return created; })
+        .then((created) => { panel = created; log(`登录面板已监听 127.0.0.1:${port}（pid=${process.pid}）`); return created; })
         .finally(() => { starting = null; });
     }
     return starting;
   }
+  // magpie 回收插件 host 时，新 host 会在旧 host 还没退出时加载插件 → 新 host 的 listen
+  // 撞 EADDRINUSE，旧 host 随后退出 → 端口空了却没人再监听（表现为 502 connection refused）。
+  // 所以 warm 失败要一直重试（unref 定时器，不拖住宿主）；成功后停止。
+  function retryWarm() {
+    if (retryTimer || closed) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (closed) return;
+      ensure().catch((e) => { log(`登录面板启动失败（端口 ${port}）：${e?.message ?? e}，稍后重试`); retryWarm(); });
+    }, 1000);
+    retryTimer.unref?.();
+  }
   return {
     // 预热由宿主并行等待：服务启动完成再返回 hooks，但失败不能变成 rejection，
-    // 也不能让宿主丢弃整包 auth；下一次 authorize 会重新尝试。
-    warm() { return ensure().catch(() => {}); },
+    // 也不能让宿主丢弃整包 auth；失败会后台重试，下一次 authorize 也会重试。
+    warm() {
+      return ensure().catch((e) => {
+        log(`登录面板启动失败（端口 ${port}）：${e?.message ?? e}，稍后重试`);
+        retryWarm();
+      });
+    },
     method: {
       type: "oauth", label: "AutoClaw 网页登录（面板，Google / z.ai）",
       async authorize(...args) {
@@ -236,6 +280,8 @@ export function createLoginMethod({ port = LOGIN_PORT, factory = createLoginPane
       },
     },
     async close() {
+      closed = true;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
       const pending = starting;
       if (pending) { try { await pending; } catch { /* 启动失败无需关闭 */ } }
       if (panel) { const created = panel; panel = null; await created.close(); }
