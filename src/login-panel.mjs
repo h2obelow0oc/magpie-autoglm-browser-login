@@ -40,8 +40,13 @@ function required(response, label) {
   return response.data;
 }
 
+// 面板本体跑在 magpie 的沙箱 iframe 里（CSP `sandbox allow-scripts`，无 allow-same-origin），
+// 页面 origin 恒为 "null"，每个请求都是跨源。云端平台的边缘会**抢答所有 OPTIONS**，而它的
+// Access-Control-Allow-Headers 白名单只有 Origin/Content-Length/Content-Type/X-Studio-Token
+// —— 带 X-Autoclaw-Panel 的预检必被否决（浏览器只报 "Failed to fetch"）。
+// 因此面板改用 CORS「简单请求」：text/plain + 不带头，令牌改放 body 的 p 字段。
 async function bodyOf(req) {
-  if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new Error("请求必须使用 JSON");
+  if (!/^(?:application\/json|text\/plain)(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new Error("请求必须使用 JSON 或 text/plain");
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
@@ -97,10 +102,15 @@ export async function createLoginPanel({ port = LOGIN_PORT, now = Date.now, call
       return;
     }
     if (req.method !== "POST" || !path.startsWith("/api/")) { reply(res, 404, { error: "接口不存在" }); return; }
-    if (!equal(req.headers["x-autoclaw-panel"], csrf)) { reply(res, 403, { error: "请重新打开 AutoClaw 登录面板" }); return; }
     try {
       prune();
       const data = await bodyOf(req);
+      // 令牌两处认：body.p（CORS 简单请求走这条）与 X-Autoclaw-Panel 头（同源/桌面版走这条）。
+      // body.p 不接受跨页伪造：面板 HTML 与 /api 一样只对页面自身开放，第三方读不到这个值。
+      if (!equal(req.headers["x-autoclaw-panel"], csrf) && !equal(data.p, csrf)) {
+        reply(res, 403, { error: "请重新打开 AutoClaw 登录面板" }); return;
+      }
+      delete data.p; // 令牌只用于校验，不能混进业务字段（会被转发上游）
       if (path === "/api/address") {
         // 只接受面板自己的地址：Magpie Web 的代理路径，或桌面版的本机服务地址。
         // 否则弹窗里的链接会变成可被改写的钓鱼入口（CSRF 头只有面板页面拿得到，但仍做白名单）。

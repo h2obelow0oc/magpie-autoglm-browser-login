@@ -6,6 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 
 import { tokenFields, callEnvelope, bizHeaders, jwtClaim, bareToken, GLOBAL_HOST, PRODUCT } from "../src/autoglm.mjs";
+import { createLoginPanel } from "../src/login-panel.mjs";
 import { buildAuthHook } from "../src/auth-hook.mjs";
 
 test("tokenFields: JWT exp 优先于 expires_in，并带去偏置", () => {
@@ -103,4 +104,43 @@ test("createOAuthSession 真回调：本地回调端口收到 code 后换 token"
   assert.equal(res.type, "success");
   assert.equal(res.access, fakeAt);
   assert.equal(res.accountId, "zai 账号");
+});
+
+// 回归：面板跑在 magpie 的沙箱 iframe（origin 恒为 "null"）里，云端平台边缘会抢答
+// OPTIONS 预检且白名单不含 X-Autoclaw-Panel ⇒ 浏览器只报 "Failed to fetch"。
+// 修法是改用 CORS 简单请求：text/plain + 令牌放 body.p。
+test("面板 API：text/plain 简单请求 + body.p 令牌可用，且令牌不进上游字段", async () => {
+  const seen = [];
+  const panel = await createLoginPanel({
+    port: 0,
+    call: async (path, init) => {
+      seen.push(JSON.parse(init.body));
+      return { code: 0, data: path.includes("captcha-config") ? { enabled: false } : { oauth_url: "https://chat.z.ai/auth?state=ST1" } };
+    },
+    profile: async () => ({ userId: "u1" }),
+  });
+  try {
+    const base = `http://127.0.0.1:${panel.port}/`;
+    const csrf = (await (await fetch(base)).text()).match(/name="autoclaw-panel" content="([^"]+)"/)[1];
+    const post = (p, body, headers = {}) => fetch(base + p, {
+      method: "POST", headers: { "Content-Type": "text/plain;charset=UTF-8", ...headers }, body: JSON.stringify(body),
+    });
+
+    const started = await post("api/start", { vendor: "zai", p: csrf });
+    assert.equal(started.status, 200);
+    const { id } = await started.json();
+    assert.ok(id);
+
+    const authorized = await post("api/authorize", { id, receipt: "", p: csrf });
+    assert.equal(authorized.status, 200);
+
+    // 令牌不能漏进发往上游的字段
+    for (const body of seen) assert.equal(body.p, undefined);
+
+    // 无令牌 / 错令牌照旧被拒
+    assert.equal((await post("api/start", { vendor: "zai" })).status, 403);
+    assert.equal((await post("api/start", { vendor: "zai", p: "wrong" })).status, 403);
+    // 旧的头部令牌仍然可用（同源/桌面版路径）
+    assert.equal((await post("api/start", { vendor: "zai" }, { "X-Autoclaw-Panel": csrf })).status, 200);
+  } finally { await panel.close(); }
 });

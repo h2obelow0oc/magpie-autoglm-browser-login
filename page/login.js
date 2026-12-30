@@ -11,10 +11,16 @@
   function busy(value) {
     for (const id of ["start", "restart", "finish", "vendor"]) $(id).disabled = value;
   }
+  // 面板跑在 magpie 的沙箱 iframe 里（CSP `sandbox allow-scripts`，没有 allow-same-origin），
+  // 页面 origin 恒为 "null"，每次请求都是跨源。而云端平台的边缘会抢答所有 OPTIONS 预检，
+  // 且它的 Access-Control-Allow-Headers 白名单只有 Origin/Content-Length/Content-Type/
+  // X-Studio-Token —— 带 X-Autoclaw-Panel 或 application/json 都会触发预检，预检被边缘
+  // 否决后 fetch 只抛 "Failed to fetch"（页面表现为登录面板报错、按钮无反应）。
+  // 所以改用 CORS「简单请求」：text/plain + 自定义头全部取消，CSRF 令牌放进 body 的 p 字段。
   async function api(path, data) {
     const response = await fetch(`api/${path}`, {
       method: "POST", credentials: "omit", signal: AbortSignal.timeout(45_000),
-      headers: { "Content-Type": "application/json", "X-Autoclaw-Panel": csrf }, body: JSON.stringify(data),
+      headers: { "Content-Type": "text/plain;charset=UTF-8" }, body: JSON.stringify({ ...data, p: csrf }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? `请求失败（HTTP ${response.status}）`);

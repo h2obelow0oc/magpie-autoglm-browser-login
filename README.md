@@ -52,6 +52,34 @@ URL 复制下来粘回面板即可完成（面板不监听该端口）。
 `magpie.page` 声明在 package.json（`service: { port: 18741, option: loginPort }`），
 `/api/plugin-pages` 里应能看到 `AutoClaw 登录` 页。
 
+## ⚠ 云端「Failed to fetch」根因与修法（2026-12-30）
+
+面板在 magpie 里是**沙箱 iframe**（宿主给页面发的 CSP 是 `sandbox allow-scripts`，**没有
+`allow-same-origin`**），所以页面 origin 恒为 `"null"`，它对 `_magpie/service/api/*` 的每次
+`fetch` 都是跨源请求。
+
+云端平台的边缘（魔搭 EAS）会**抢答所有 OPTIONS 预检**，且应答头固定为：
+
+```
+Access-Control-Allow-Headers: Origin,Content-Length,Content-Type,X-Studio-Token
+Access-Control-Allow-Origin: *
+```
+
+→ 原实现发 `Content-Type: application/json` + `X-Autoclaw-Panel`，两者都会触发预检，
+预检要求的 `x-autoclaw-panel` 不在白名单 ⇒ 浏览器拒绝实际请求 ⇒ 页面只拿到
+**`Failed to fetch`**（按钮点了没反应／一直转）。
+
+修法：面板请求降级成 **CORS 简单请求**（不触发预检）：
+
+- `Content-Type: text/plain;charset=UTF-8`（简单请求允许的三种之一）
+- 去掉 `X-Autoclaw-Panel` 自定义头，CSRF 令牌改放 body 的 `p` 字段
+- 服务端 `bodyOf()` 同时接受 `application/json` 与 `text/plain`；令牌认 `body.p` 或旧头两处，
+  校验后立刻 `delete data.p`，不会混进发往上游的字段
+
+判据（可直接复现）：对面板发
+`OPTIONS /_magpie/service/api/start` 带 `Access-Control-Request-Headers: x-autoclaw-panel`
+→ 边缘回 204 但 `allow-headers` 里没有它；改成只带 `content-type` → 预检不会被浏览器否决。
+
 ## 安装
 
 ```bash
